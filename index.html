@@ -559,7 +559,8 @@ function createSupabaseStore(sb, user) {
     emit();
   };
   async function refresh() {
-    const { data, error } = await sb.from('personal_tasks').select('*');
+    // סינון לפי המשתמש המחובר (הגנה נוספת על RLS בשרת)
+    const { data, error } = await sb.from('personal_tasks').select('*').eq('user_id', user.id);
     if (error) throw error;
     tasks = (data || []).map(normRow); emit();
   }
@@ -588,14 +589,15 @@ function createSupabaseStore(sb, user) {
     async update(id, patch) {
       const prev = tasks.find((t) => t.id === id);
       if (prev) put({ ...prev, ...patch });
-      const { data, error } = await sb.from('personal_tasks').update(cleanForDb(patch)).eq('id', id).select().single();
+      const dbPatch = cleanForDb(patch); delete dbPatch.id; delete dbPatch.user_id; // אסור לשנות מזהה או בעלים
+      const { data, error } = await sb.from('personal_tasks').update(dbPatch).eq('id', id).eq('user_id', user.id).select().single();
       if (error) { if (prev) put(prev); throw error; }
       put(data);
     },
     async remove(id) {
       const prev = tasks.find((t) => t.id === id);
       tasks = tasks.filter((t) => t.id !== id); emit();
-      const { error } = await sb.from('personal_tasks').delete().eq('id', id);
+      const { error } = await sb.from('personal_tasks').delete().eq('id', id).eq('user_id', user.id);
       if (error) { if (prev) { tasks = [...tasks, prev]; emit(); } throw error; }
     },
   };
@@ -1785,8 +1787,9 @@ function Login({ sb }) {
       if (error) { setErr(error.message === 'Invalid login credentials' ? 'מייל או סיסמה שגויים. אם עוד לא הגדרת סיסמה – היכנס עם קישור למייל.' : error.message); setState('idle'); }
       return;
     }
-    const { error } = await sb.auth.signInWithOtp({ email: email.trim(), options: { emailRedirectTo: location.origin + location.pathname } });
-    if (error) { setErr(error.message); setState('idle'); } else setState('sent');
+    // shouldCreateUser:false — קישור כניסה רק למשתמשים קיימים, לא יוצר משתמש חדש לכל כתובת
+    const { error } = await sb.auth.signInWithOtp({ email: email.trim(), options: { shouldCreateUser: false, emailRedirectTo: location.origin + location.pathname } });
+    if (error) { setErr(/signup|not allowed|not found/i.test(error.message || '') ? 'המייל הזה לא רשום במערכת. פנה למנהל.' : error.message); setState('idle'); } else setState('sent');
   };
   return (
     <div className="panel login">
